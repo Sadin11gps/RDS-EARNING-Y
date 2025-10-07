@@ -1,0 +1,235 @@
+<!doctype html>
+<<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RDS Earning Mini App</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding:12px; max-width:720px; margin:0 auto; }
+    header { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+    button { padding:8px 12px; margin:6px 0; border-radius:8px; border:1px solid #ccc; background:#fff; cursor:pointer; }
+    .card { border:1px solid #eee; padding:12px; margin-bottom:10px; border-radius:8px; box-shadow:0 1px 2px rgba(0,0,0,0.03); }
+    .small { font-size:0.9rem; color:#555; }
+    input,select { padding:8px; width:100%; margin:6px 0; border-radius:6px; border:1px solid #ddd; }
+    .ad-slot{width:100%;height:200px;border:1px dashed #999;display:flex;align-items:center;justify-content:center;margin:8px 0}
+    a { color:#007bff; text-decoration:none; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h2>RDS Earning</h2>
+      <div class="small">Mini App — রেফার, টাস্ক, উইথড্র</div>
+    </div>
+    <div id="userBadge" class="small"></div>
+  </header>
+
+  <div id="main">
+    <div id="balanceCard" class="card">
+      <div>তোমার ব্যালেন্স: <strong id="balance">0</strong> TK</div>
+      <div class="small" id="refLinkWrap"></div>
+    </div>
+
+    <div class="card">
+      <h4>Available Tasks</h4>
+      <div id="tasksList">লোড হচ্ছে…</div>
+    </div>
+
+    <div id="taskFormCard" class="card hidden">
+      <h4>Task Submission</h4>
+      <div class="small" id="taskCountdown"></div>
+      <input id="taskName" type="text" placeholder="Name or Gmail / Number">
+      <input id="taskScreenshot" type="file" accept="image/*">
+      <button id="submitTaskBtn">Submit Task</button>
+      <div id="taskSubmitMsg" class="small"></div>
+    </div>
+
+    <div class="card">
+      <h4>Withdraw</h4>
+      <div class="small">মিনিমাম: <strong>165.00</strong> TK — ফি: <strong>10%</strong></div>
+      <input id="withdrawAmount" type="number" placeholder="Amount in TK">
+      <button id="withdrawBtn">Request Withdraw</button>
+      <div id="withdrawMsg" class="small"></div>
+    </div>
+
+    <div class="card">
+      <h4>Ad Slot (Monetize)</h4>
+      <div class="ad-slot">AD SLOT — এখানে আপনার Monetag code বসান</div>
+    </div>
+  </div>
+
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore-compat.js"></script>
+
+  <script>
+ const firebaseConfig = {
+  apiKey: "AIzaSyA0uzJ70wpUuFrpXrTLyBm6wOOdDFKg3DE",
+  authDomain: "rds-earning-bot.firebaseapp.com",
+  databaseURL: "https://rds-earning-bot-default-rtdb.firebaseio.com",
+  projectId: "rds-earning-bot",
+  storageBucket: "rds-earning-bot.firebasestorage.app",
+  messagingSenderId: "786790256335",
+  appId: "1:786790256335:web:23da9bc1b093968fbd71ba",
+  measurementId: "G-51FMQFH3N9"
+};
+
+  const MIN_WITHDRAW = 165;
+  const WITHDRAW_FEE = 0.10;
+
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.firestore();
+  const storage = firebase.storage();
+
+  let TG_ID = null;
+  let myUserDocRef = null;
+  let currentUser = null;
+  let currentTaskId = null;
+
+  function getTelegramUserId(){
+    try{
+      if(window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe && Telegram.WebApp.initDataUnsafe.user){
+        return Telegram.WebApp.initDataUnsafe.user.id;
+      }
+    }catch(e){}
+    const u = new URLSearchParams(location.search).get('tg');
+    return u ? parseInt(u) : null;
+  }
+
+  async function ensureUser(){
+    TG_ID = getTelegramUserId() || parseInt(prompt("Enter your Telegram ID:"));
+    myUserDocRef = db.collection('users').doc(String(TG_ID));
+    const snap = await myUserDocRef.get();
+    if(!snap.exists){
+      let referred_by = new URLSearchParams(location.search).get('start') || null;
+      await myUserDocRef.set({
+        tg_id: TG_ID,
+        balance: 5,
+        referred_by: referred_by,
+        ref_count: 0,
+        tasks_done: []
+      });
+      if(referred_by){
+        const refDoc = db.collection('users').doc(String(referred_by));
+        await db.runTransaction(async (t)=>{
+          const rd = await t.get(refDoc);
+          if(rd.exists) t.update(refDoc, { balance: (rd.data().balance||0)+20, ref_count: (rd.data().ref_count||0)+1 });
+        });
+      }
+    }
+    loadUser();
+    loadTasks();
+  }
+
+  async function loadUser(){
+    const snap = await myUserDocRef.get();
+    currentUser = snap.data();
+    document.getElementById('balance').innerText = (currentUser.balance||0).toFixed(2);
+    const myRef = `https://t.me/RDS_EarnBot?start=${currentUser.tg_id}`;
+    document.getElementById('refLinkWrap').innerHTML = `তোমার রেফার লিংক: <br><input value="${myRef}" readonly style="width:100%">`;
+  }
+
+  async function loadTasks(){
+    const list = document.getElementById('tasksList');
+    list.innerHTML = '';
+
+    for(let i=1;i<=10;i++){
+      const taskId = `task_${i}`;
+      const done = (currentUser.tasks_done||[]).indexOf(taskId)!==-1;
+
+      const div = document.createElement('div');
+      div.className='card';
+      div.innerHTML = `
+        <strong>Task ${i}</strong> — 1.5 TK
+        <div class="small">
+          <a href="https://otieu.com/4/10007498?user=${TG_ID}" target="_blank">Click & Start</a>
+        </div>
+        <div style="margin-top:8px">
+          <button ${done?'disabled':''} data-id="${taskId}" class="startTaskBtn">
+            ${done?'Completed':'Start & Submit'}
+          </button>
+        </div>
+      `;
+      list.appendChild(div);
+    }
+
+    document.querySelectorAll('.startTaskBtn').forEach(btn=>btn.addEventListener('click',startTask));
+  }
+
+  function startTask(e){
+    currentTaskId = e.target.dataset.id;
+    document.getElementById('taskFormCard').classList.remove('hidden');
+    let countdown = 10;
+    const cdEl = document.getElementById('taskCountdown');
+    cdEl.innerText = `Wait ${countdown} seconds…`;
+    const interval = setInterval(()=>{
+      countdown--;
+      if(countdown<=0){
+        clearInterval(interval);
+        cdEl.innerText = `Now submit your screenshot and details`;
+      } else {
+        cdEl.innerText = `Wait ${countdown} seconds…`;
+      }
+    },1000);
+  }
+
+  document.getElementById('submitTaskBtn').addEventListener('click', async ()=>{
+    const name = document.getElementById('taskName').value.trim();
+    const file = document.getElementById('taskScreenshot').files[0];
+    if(!name || !file){ alert('Name and Screenshot are required'); return; }
+
+    const storageRef = firebase.storage().ref(`task_screenshots/${TG_ID}_${currentTaskId}_${Date.now()}`);
+    const uploadTask = await storageRef.put(file);
+    const url = await uploadTask.ref.getDownloadURL();
+
+    await db.collection('task_submissions').add({
+      tg_id: TG_ID,
+      task_id: currentTaskId,
+      name_or_email: name,
+      screenshot_url: url,
+      submitted_at: new Date(),
+      status: 'Pending'
+    });
+
+    document.getElementById('taskSubmitMsg').innerText = 'Task submitted! Waiting for admin approval.';
+    document.getElementById('taskName').value = '';
+    document.getElementById('taskScreenshot').value = '';
+    document.getElementById('taskFormCard').classList.add('hidden');
+  });
+
+  document.getElementById('withdrawBtn').addEventListener('click', async ()=>{
+    const v = parseFloat(document.getElementById('withdrawAmount').value || '0');
+    if(!v || v<MIN_WITHDRAW){ alert(`ন্যূনতম উইথড্র ${MIN_WITHDRAW} TK`); return; }
+    const usrSnap = await myUserDocRef.get(); const bal = usrSnap.data().balance||0;
+    if(v>bal){ alert('ব্যালেন্স পর্যাপ্ত নয়'); return; }
+    const wRef = db.collection('withdrawals').doc();
+    const fee = Math.round(v*WITHDRAW_FEE*100)/100; const net = Math.round((v-fee)*100)/100;
+    await db.runTransaction(async (t)=>{
+      const su = await t.get(myUserDocRef);
+      const curBal = su.data().balance||0;
+      if(v>curBal) throw 'Insufficient balance';
+      t.set(wRef,{tg_id:TG_ID,amount:v,fee:fee,net:net,status:'pending',requested_at:new Date()});
+      t.update(myUserDocRef,{balance:curBal-v});
+    });
+    alert(`Withdraw request sent. Net: ${net} TK (fee ${fee} TK)`);
+  });
+
+  ensureUser();
+  </script>
+</body>
+</html>>
+    <head> 
+        <meta charset="UTF-8"> 
+        <meta name="viewport" id="viewport" content="width=device-width, initial-scale=1"> 
+        <link rel="shortcut icon" href="favicon.png" type="image/x-icon">
+        <title>RDS EARNING BOT </title>
+    </head> 
+    <body> 
+        <h1>RDS EARNING BOT </h1>
+        <div>
+            Hello World! 
+        </div>  
+    </body>
+</html>
